@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { INITIAL_STATE, reducer } from './use-webcam-state'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { INITIAL_STATE, reducer, useWebcamState } from './use-webcam-state'
 
 describe('SWITCH_MODE', () => {
   it('sets new mode and resets live, facingMode, error', () => {
@@ -11,8 +12,9 @@ describe('SWITCH_MODE', () => {
     expect(next.error).toBeNull()
   })
 
-  it('upload→webcam sets mode to webcam and live to false', () => {
-    const next = reducer(INITIAL_STATE, { type: 'SWITCH_MODE', mode: 'webcam' })
+  it('upload→webcam resets live even from a stale live state', () => {
+    const staleUploadState = { ...INITIAL_STATE, live: true }
+    const next = reducer(staleUploadState, { type: 'SWITCH_MODE', mode: 'webcam' })
     expect(next.mode).toBe('webcam')
     expect(next.live).toBe(false)
   })
@@ -49,5 +51,48 @@ describe('WEBCAM_ERROR', () => {
     expect(next.live).toBe(false)
     expect(next.facingMode).toBe('user')
     expect(next.error).toBe('Camera access denied')
+  })
+})
+
+describe('useWebcamState', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('stops the active Live Source when switching back to upload mode', async () => {
+    const stop = vi.fn()
+    const getUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop }],
+    })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    })
+    const createElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName, options) => {
+      if (tagName === 'video') {
+        return { play: vi.fn().mockResolvedValue(undefined) } as unknown as HTMLVideoElement
+      }
+
+      return createElement(tagName, options)
+    })
+
+    const onVideoStream = vi.fn()
+    const { result } = renderHook(() => useWebcamState(onVideoStream))
+
+    await act(async () => {
+      await result.current.switchMode('webcam')
+    })
+
+    await waitFor(() => {
+      expect(result.current.state.mode).toBe('webcam')
+    })
+
+    await act(async () => {
+      await result.current.switchMode('upload')
+    })
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(onVideoStream).toHaveBeenLastCalledWith(null)
   })
 })
